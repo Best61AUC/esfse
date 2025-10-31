@@ -1,0 +1,376 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Pomodoro Focus Timer</title>
+    <!-- Tailwind CSS for modern styling -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Google Fonts for a clean look -->
+    <link rel="preconnect" href="https://fonts.googleapis.com">
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+    <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;700&display=swap" rel="stylesheet">
+
+    <style>
+        /* Custom styles for a polished look and feel */
+        body {
+            font-family: 'Inter', sans-serif;
+            -webkit-font-smoothing: antialiased;
+            -moz-osx-font-smoothing: grayscale;
+            touch-action: manipulation;
+        }
+        .timer-circle-bg {
+            stroke: #2d3748; /* Corresponds to dark gray/slate */
+        }
+        .timer-circle-progress {
+            stroke: #a855f7; /* Purple for progress */
+            stroke-linecap: round;
+            transform: rotate(-90deg);
+            transform-origin: center;
+            transition: stroke-dashoffset 0.3s linear; /* Smoother transition */
+        }
+        .btn {
+            transition: all 0.2s ease-in-out;
+        }
+        .btn:hover {
+            transform: translateY(-2px);
+            box-shadow: 0 4px 12px rgba(0, 0, 0, 0.2);
+        }
+        .btn-primary {
+            background-color: #a855f7;
+            color: white;
+        }
+        .btn-primary:hover {
+            background-color: #9333ea;
+        }
+        .btn-secondary {
+            background-color: #4a5568;
+            color: white;
+        }
+        .btn-secondary:hover {
+            background-color: #2d3748;
+        }
+    </style>
+</head>
+<body class="bg-gray-900 text-white flex items-center justify-center min-h-screen p-4">
+
+    <div class="w-full max-w-md mx-auto bg-gray-800 rounded-3xl shadow-2xl p-6 md:p-8 space-y-8">
+
+        <!-- Header -->
+        <header class="text-center">
+            <h1 id="session-title" class="text-3xl font-bold text-purple-400 tracking-wider">Focus Time</h1>
+        </header>
+
+        <!-- Timer Display -->
+        <div class="relative w-64 h-64 mx-auto flex items-center justify-center">
+            <svg class="absolute w-full h-full" viewBox="0 0 100 100">
+                <!-- Background circle -->
+                <circle class="timer-circle-bg" cx="50" cy="50" r="45" stroke-width="8" fill="none"></circle>
+                <!-- Progress circle -->
+                <circle id="progress-ring" class="timer-circle-progress" cx="50" cy="50" r="45" stroke-width="8" fill="none"></circle>
+            </svg>
+            <div id="time-display" class="text-6xl font-bold z-10">40:00</div>
+        </div>
+
+        <!-- Controls -->
+        <div class="flex justify-center items-center space-x-4">
+            <button id="start-pause-btn" class="btn btn-primary w-28 py-3 rounded-full text-lg font-semibold shadow-lg">
+                Start
+            </button>
+            <button id="reset-btn" class="btn btn-secondary w-28 py-3 rounded-full text-lg font-semibold shadow-lg">
+                Reset
+            </button>
+        </div>
+
+        <!-- Settings -->
+        <div class="border-t border-gray-700 pt-6 space-y-4">
+            <h2 class="text-center text-xl font-semibold text-gray-300">Settings</h2>
+            <div class="flex justify-around items-center">
+                <div class="text-center">
+                    <label for="work-duration" class="block mb-1 text-sm text-gray-400">Focus (min)</label>
+                    <input id="work-duration" type="number" min="1" value="40" class="w-20 bg-gray-700 text-white text-center rounded-lg p-2 border border-gray-600 focus:outline-none focus:ring-2 focus:ring-purple-500">
+                </div>
+                <div class="text-center">
+                    <label for="break-duration" class="block mb-1 text-sm text-gray-400">Break (min)</label>
+                    <input id="break-duration" type="number" min="1" value="5" class="w-20 bg-gray-700 text-white text-center rounded-lg p-2 border border-gray-600 focus:outline-none focus:ring-2 focus:ring-purple-500">
+                </div>
+            </div>
+        </div>
+
+        <!-- Statistics -->
+        <div class="border-t border-gray-700 pt-6 text-center">
+             <h2 class="text-xl font-semibold text-gray-300">Today's Focus</h2>
+             <p class="text-3xl font-bold text-purple-400 mt-2">
+                <span id="total-minutes-studied">0</span> minutes
+             </p>
+        </div>
+    </div>
+    
+    <!-- Audio element linking to your local file (alarm.m4a) -->
+    <audio id="notification-sound" src="alarm.m4a" preload="auto" style="display: none;"></audio>
+
+
+    <script>
+        // DOM Element References
+        const timeDisplay = document.getElementById('time-display');
+        const sessionTitle = document.getElementById('session-title');
+        const startPauseBtn = document.getElementById('start-pause-btn');
+        const resetBtn = document.getElementById('reset-btn');
+        const workDurationInput = document.getElementById('work-duration');
+        const breakDurationInput = document.getElementById('break-duration');
+        const totalMinutesStudiedDisplay = document.getElementById('total-minutes-studied');
+        const progressRing = document.getElementById('progress-ring');
+        // Reference to the <audio> tag
+        const notificationSound = document.getElementById('notification-sound');
+        
+        // Timer State (Main Thread)
+        let isRunning = false;
+        let isWorkSession = true;
+        let workDuration = 40 * 60; // Default 40 minutes in seconds
+        let breakDuration = 5 * 60; // Default 5 minutes in seconds
+        let timeLeft = workDuration; // This will be updated by the worker
+        let hasInteracted = false; // To unlock audio playback
+        
+        // --- Web Worker Setup ---
+        // This runs the timer in the background
+        const workerScript = `
+            let timerId = null;
+            let timeLeft = 0;
+
+            self.onmessage = function(e) {
+                const { command, value } = e.data;
+                switch (command) {
+                    case 'start':
+                        if (timerId) break; // Already running
+                        timerId = setInterval(() => {
+                            timeLeft--;
+                            self.postMessage({ type: 'tick', timeLeft: timeLeft });
+                            if (timeLeft <= 0) {
+                                clearInterval(timerId);
+                                timerId = null;
+                                self.postMessage({ type: 'done' });
+                            }
+                        }, 1000); // 1000ms = 1 second
+                        break;
+                    case 'pause':
+                        clearInterval(timerId);
+                        timerId = null;
+                        break;
+                    case 'reset':
+                        clearInterval(timerId);
+                        timerId = null;
+                        timeLeft = value;
+                        self.postMessage({ type: 'tick', timeLeft: timeLeft });
+                        break;
+                }
+            };
+        `;
+        const blob = new Blob([workerScript], { type: 'application/javascript' });
+        const workerUrl = URL.createObjectURL(blob);
+        const worker = new Worker(workerUrl);
+
+        // --- Notification API ---
+        function requestNotificationPermission() {
+            if (!("Notification" in window)) {
+                console.log("This browser does not support desktop notification");
+            } else if (Notification.permission !== "denied") {
+                Notification.requestPermission();
+            }
+        }
+        
+        function showNotification(title, body) {
+             if (Notification.permission === "granted") {
+                new Notification(title, { 
+                    body: body,
+                    icon: "https://placehold.co/192x192/a855f7/ffffff?text=Timer" // Simple icon
+                });
+            }
+        }
+        
+        // --- Simple Audio Playback ---
+        function playSound() {
+            if (!notificationSound) return;
+            notificationSound.currentTime = 0; // Rewind to the start
+            notificationSound.play().catch(error => {
+                console.error("Audio playback failed:", error);
+            });
+        }
+
+        // --- SVG Circle Progress ---
+        const radius = progressRing.r.baseVal.value;
+        const circumference = 2 * Math.PI * radius;
+        progressRing.style.strokeDasharray = `${circumference} ${circumference}`;
+        progressRing.style.strokeDashoffset = circumference;
+
+        function setProgress(percent) {
+            const offset = circumference - (percent / 100) * circumference;
+            progressRing.style.strokeDashoffset = offset;
+        }
+
+        // --- Core Functions (Main Thread) ---
+
+        // Handle messages from the Web Worker
+        worker.onmessage = function(e) {
+            const { type, timeLeft: workerTimeLeft } = e.data;
+            
+            if (type === 'tick') {
+                timeLeft = workerTimeLeft; // Sync main thread time
+                updateDisplay();
+            } else if (type === 'done') {
+                timeLeft = 0;
+                updateDisplay();
+                playSound();
+                showNotification("Pomodoro Timer", isWorkSession ? "Focus session is over! Time for a break." : "Break is over! Time to focus.");
+                
+                if (isWorkSession) {
+                    const minutesCompleted = Math.floor(workDuration / 60);
+                    updateStats(minutesCompleted);
+                }
+                
+                switchSession();
+                // Automatically start the next session
+                startTimer();
+            }
+        };
+
+        function startTimer() {
+            if (isRunning) return;
+            isRunning = true;
+            startPauseBtn.textContent = 'Pause';
+            // Tell the worker to start
+            worker.postMessage({ command: 'start' });
+        }
+
+        function pauseTimer() {
+            if (!isRunning) return;
+            isRunning = false;
+            startPauseBtn.textContent = 'Start';
+            // Tell the worker to pause
+            worker.postMessage({ command: 'pause' });
+        }
+
+        function resetTimer() {
+            pauseTimer(); // Stop the worker
+            timeLeft = isWorkSession ? workDuration : breakDuration;
+            // Tell the worker to reset its internal time
+            worker.postMessage({ command: 'reset', value: timeLeft });
+            updateDisplay(); // Update UI immediately
+        }
+
+        function switchSession() {
+            isWorkSession = !isWorkSession;
+            sessionTitle.textContent = isWorkSession ? 'Focus Time' : 'Take a Break';
+            timeLeft = isWorkSession ? workDuration : breakDuration;
+            // Tell the worker to reset to the new session's time
+            worker.postMessage({ command: 'reset', value: timeLeft });
+            updateDisplay();
+        }
+
+        // --- UI Update Functions ---
+
+        function updateDisplay() {
+            const minutes = Math.floor(timeLeft / 60);
+            const seconds = timeLeft % 60;
+            timeDisplay.textContent = `${minutes.toString().padStart(2, '0')}:${seconds.toString().padStart(2, '0')}`;
+            
+            const totalDuration = isWorkSession ? workDuration : breakDuration;
+            const percent = ((totalDuration - timeLeft) / totalDuration) * 100;
+            setProgress(percent);
+            
+            // Update page title for visibility in tabs
+            document.title = `${timeDisplay.textContent} - ${sessionTitle.textContent}`;
+        }
+
+        function updateStatsDisplay(totalMinutes) {
+            totalMinutesStudiedDisplay.textContent = totalMinutes;
+        }
+        
+        // --- Local Storage & Settings ---
+
+        function updateSettings() {
+            workDuration = parseInt(workDurationInput.value, 10) * 60;
+            breakDuration = parseInt(breakDurationInput.value, 10) * 60;
+            
+            localStorage.setItem('pomodoroSettings', JSON.stringify({
+                work: workDurationInput.value,
+                break: breakDurationInput.value,
+            }));
+            
+            if (!isRunning) {
+                isWorkSession = true;
+                sessionTitle.textContent = 'Focus Time';
+                timeLeft = workDuration;
+                // Tell the worker about the new time
+                worker.postMessage({ command: 'reset', value: timeLeft });
+                updateDisplay();
+            }
+        }
+        
+        function updateStats(minutesCompleted) {
+             const today = new Date().toISOString().split('T')[0];
+             let stats = JSON.parse(localStorage.getItem('pomodoroStats')) || {};
+             
+             if(stats.date !== today) {
+                 stats = { date: today, totalMinutes: 0 };
+             }
+             
+             stats.totalMinutes = (stats.totalMinutes || 0) + minutesCompleted;
+             localStorage.setItem('pomodoroStats', JSON.stringify(stats));
+             updateStatsDisplay(stats.totalMinutes);
+        }
+
+        function loadState() {
+            const savedSettings = JSON.parse(localStorage.getItem('pomodoroSettings'));
+            if (savedSettings) {
+                workDurationInput.value = savedSettings.work;
+                breakDurationInput.value = savedSettings.break;
+                workDuration = savedSettings.work * 60;
+                breakDuration = savedSettings.break * 60;
+            }
+
+            const today = new Date().toISOString().split('T')[0];
+            let stats = JSON.parse(localStorage.getItem('pomodoroStats'));
+            
+            if (stats && stats.date === today) {
+                updateStatsDisplay(stats.totalMinutes);
+            } else {
+                 updateStatsDisplay(0);
+                 localStorage.setItem('pomodoroStats', JSON.stringify({ date: today, totalMinutes: 0 }));
+            }
+            
+            timeLeft = workDuration;
+            // Tell the worker the initial time
+            worker.postMessage({ command: 'reset', value: timeLeft });
+            updateDisplay();
+        }
+
+        // --- Event Listeners ---
+        startPauseBtn.addEventListener('click', () => {
+            // Unlock audio on the very first click
+            if (!hasInteracted) {
+                notificationSound.play().catch(e => {}); // Play and ignore
+                notificationSound.pause(); // Immediately pause
+                hasInteracted = true;
+            }
+            
+            if (isRunning) {
+                pauseTimer();
+            } else {
+                startTimer();
+            }
+        });
+
+        resetBtn.addEventListener('click', resetTimer);
+        
+        workDurationInput.addEventListener('change', updateSettings);
+        breakDurationInput.addEventListener('change', updateSettings);
+        
+        document.addEventListener('DOMContentLoaded', () => {
+            loadState();
+            requestNotificationPermission(); // Ask for permission on load
+        });
+
+    </script>
+</body>
+</html>
+
